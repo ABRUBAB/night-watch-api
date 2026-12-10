@@ -301,12 +301,17 @@ def _call_order():
         rot = tier[_rr % len(tier):] + tier[:_rr % len(tier)]
         for name, fn in rot:
             (cooled if COOL.get(name, 0) > now else order).append((name, fn))
+    # Race the best NIM next to the best Gemini from the start: NIM's quota is plentiful, Gemini's is not.
+    nim = next((k for k, (name, _) in enumerate(order) if name.startswith("nim:")), None)
+    if nim is not None and nim > 1:
+        order.insert(1, order.pop(nim))
     return order + cooled  # cooled ones only as a last resort
 
 
 async def _compile_batch(texts):
-    """Compile several rule texts with one LLM call per provider. Hedged race: start the best provider, add the
-    next one every HEDGE_S seconds or as soon as one fails; each text takes the first valid translation.
+    """Compile several rule texts with one LLM call per provider. Hedged race: start the best Gemini and the best
+    NIM together, add the next provider every HEDGE_S seconds or as soon as one replies; each text takes the
+    first valid translation.
     Returns {text: rule} for what succeeded (retries with backoff a few times)."""
     hedge = float(os.environ.get("HEDGE_S", "4.0"))
     out, lenient = {}, {}
@@ -322,14 +327,19 @@ async def _compile_batch(texts):
         if not order:
             log.error("no LLM providers configured")
             return out
-        pending, i = set(), 0
+        pending, i, more = set(), 0, False
+        start = int(os.environ.get("RACE_START", "2"))  # providers launched at t=0 (best Gemini + best NIM)
         while (i < len(order) or pending) and any(t not in out for t in todo):
-            if i < len(order) and len(pending) < 3:
+            while i < len(order) and len(pending) < 3 and (i < start or more):
                 name, fn = order[i]
                 task = asyncio.ensure_future(fn(todo))
                 task.set_name(name)
                 pending.add(task)
                 i += 1
+                more = False
+            more = True  # each wake-up (hedge timeout or a reply) may add one more provider
+            if not pending:
+                continue
             done, pending = await asyncio.wait(pending, timeout=hedge if i < len(order) else None,
                                                return_when=asyncio.FIRST_COMPLETED)
             for d in done:
