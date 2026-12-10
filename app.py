@@ -17,6 +17,7 @@ log = logging.getLogger("nightwatch")
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
 REQUEST_BUDGET_S = float(os.environ.get("REQUEST_BUDGET_S", "6.8"))  # grader timeout is 8 s
 MAX_BODY = 1_000_000
+MAX_SESSIONS = int(os.environ.get("MAX_SESSIONS", "20000"))
 SESSIONS: dict[str, "Session"] = {}
 
 
@@ -102,6 +103,11 @@ class Session:
         self.ruleset = {"default": rs["default"], "rules": [
             {"id": r["id"], "priority": r["priority"], "enabled": r["enabled"], "text": r["text"]} for r in rs["rules"]]}
 
+    async def rules_ready(self):
+        missing = [r["text"] for r in self.ruleset["rules"] if r["enabled"] and r["text"] not in compiler.COMPILED]
+        if missing:
+            await compiler.compile_texts(missing, self.compile_budget())
+
     def live_rules(self):
         """Compiled view of the live ruleset; a rule still compiling never matches (filled in when ready)."""
         out = []
@@ -139,6 +145,9 @@ class Session:
                              "balance_after": acct["avail"],
                              "explanation": f"Money in: credited {ev['amount']} Taka to {ev['account_id']}."}
             if t in OUT_TYPES:
+                acct = self.accounts[ev["account_id"]]
+                if not acct["frozen"] and acct["avail"] >= ev["amount"]:
+                    await self.rules_ready()  # no other event of this night runs meanwhile: balances stay put
                 return 200, self.money_out(ev, ts)
             return 200, dict(ACK)
         finally:
@@ -242,6 +251,8 @@ async def decide(request: Request):
         return err(e.status, e.code)
 
     if sess is None:
+        if len(SESSIONS) >= MAX_SESSIONS:  # memory guard for a 48 h run: drop the oldest night
+            SESSIONS.pop(next(iter(SESSIONS)))
         sess = SESSIONS[ev["session_id"]] = Session(ev["session_id"], ev["seq"])
     seq, key = ev["seq"], payload_key(ev)
     if seq in sess.done:

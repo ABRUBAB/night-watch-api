@@ -168,12 +168,26 @@ def finalize(raw, text):
     """LLM json -> compiled rule, or None if unusable. Outcome words are taken from the text when unambiguous."""
     if not isinstance(raw, dict) or not _valid_cond(raw.get("when")):
         return None
+    nums = {int(x) for x in re.findall(r"-?\d+", _unquoted(text))}
+    quoted = set(re.findall(r'"([^"]*)"|“([^”]*)”', text))
+    quoted = {a or b for a, b in quoted}
+    strings = set()
     for leaf in _leaves(raw["when"], []):
-        f = leaf["fact"]
-        if isinstance(leaf.get("value"), float) and leaf["value"].is_integer():
-            leaf["value"] = int(leaf["value"])
-        if f not in KNOWN:
-            leaf["fact"] = "undefined"  # unknown keyword reads as missing (Rule Language 1.6 item 5)
+        f, v = leaf["fact"], leaf.get("value")
+        if isinstance(v, float) and v.is_integer():
+            leaf["value"] = v = int(v)
+        if f not in KNOWN and f != "undefined":
+            log.warning("rejected: unknown keyword %s", f)
+            return None  # invented name: let another provider try (the prompt says to use "undefined")
+        for x in (v if isinstance(v, list) else [v]):
+            if isinstance(x, int) and not isinstance(x, bool) and x not in nums:
+                log.warning("rejected: number %s not in text", x)
+                return None  # thresholds are always written in digits in the text
+            if isinstance(x, str):
+                strings.add(x)
+    if not quoted <= strings:
+        log.warning("rejected: quoted values %s not all used", quoted - strings)
+        return None
     o = parse_outcome(text)
     dec = o.get("decision", raw.get("decision"))
     reason = o.get("reason", raw.get("reason"))
@@ -185,21 +199,28 @@ def finalize(raw, text):
 
 
 # ---------------------------------------------------------------- providers
+COOL: dict[str, float] = {}  # provider name -> monotonic time until which it is skipped (rate limited / down)
+
+
 def _providers():
-    """Ordered list of (name, async fn(text) -> raw dict). Keys come from env only."""
-    ps = []
-    gkeys = [k for k in os.environ.get("GEMINI_KEYS", "").split(",") if k.strip()]
-    gmodel = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
-    for i, key in enumerate(gkeys):
-        ps.append((f"gemini{i}", lambda text, key=key.strip(): _gemini(key, gmodel, text)))
+    """Tiers of (name, async fn(text) -> raw dict), best first. Keys come from env only."""
+    tiers = []
+    gkeys = [k.strip() for k in os.environ.get("GEMINI_KEYS", "").split(",") if k.strip()]
+    gmodels = [m.strip() for m in os.environ.get(
+        "GEMINI_MODELS", "gemini-3.5-flash,gemini-3-flash-preview").split(",") if m.strip()]
+    for m in gmodels:
+        tiers.append([(f"g:{m}:{i}", lambda text, key=key, m=m: _gemini(key, m, text)) for i, key in enumerate(gkeys)])
     if os.environ.get("NIM_KEY"):
-        ps.append(("nim", lambda text: _openai("https://integrate.api.nvidia.com/v1/chat/completions",
-                                               os.environ["NIM_KEY"], os.environ.get("NIM_MODEL", "openai/gpt-oss-120b"), text)))
+        tiers.append([(f"nim:{m.strip()}", lambda text, m=m.strip(): _openai(
+            "https://integrate.api.nvidia.com/v1/chat/completions", os.environ["NIM_KEY"], m, text))
+            for m in os.environ.get("NIM_MODELS", "nvidia/nemotron-3-ultra-550b-a55b").split(",") if m.strip()])
+    for m in [m.strip() for m in os.environ.get("GEMINI_MODELS_LAST", "gemini-3.5-flash-lite").split(",") if m.strip()]:
+        tiers.append([(f"g:{m}:{i}", lambda text, key=key, m=m: _gemini(key, m, text)) for i, key in enumerate(gkeys)])
     if os.environ.get("OPENROUTER_KEY"):
-        for m in os.environ.get("OPENROUTER_MODELS", "nvidia/nemotron-3-ultra-550b-a55b:free").split(","):
-            ps.append((f"or:{m}", lambda text, m=m.strip(): _openai("https://openrouter.ai/api/v1/chat/completions",
-                                                                     os.environ["OPENROUTER_KEY"], m, text)))
-    return ps
+        tiers.append([(f"or:{m.strip()}", lambda text, m=m.strip(): _openai(
+            "https://openrouter.ai/api/v1/chat/completions", os.environ["OPENROUTER_KEY"], m, text))
+            for m in os.environ.get("OPENROUTER_MODELS", "nvidia/nemotron-3-ultra-550b-a55b:free").split(",") if m.strip()])
+    return [t for t in tiers if t]
 
 
 _client: httpx.AsyncClient | None = None
@@ -208,7 +229,8 @@ _client: httpx.AsyncClient | None = None
 def client():
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0))
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0),
+                                    limits=httpx.Limits(max_connections=100, max_keepalive_connections=20))
     return _client
 
 
@@ -217,7 +239,7 @@ def _user(text):
 
 
 def _parse_json(s):
-    s = s.strip()
+    s = (s or "").strip()
     if s.startswith("```"):
         s = re.sub(r"^```(json)?|```$", "", s, flags=re.M).strip()
     i, j = s.find("{"), s.rfind("}")
@@ -244,24 +266,45 @@ async def _openai(url, key, model, text):
     return _parse_json(r.json()["choices"][0]["message"]["content"])
 
 
-_rr = 0  # round-robin start so free-tier quotas are spread over keys
+def _cool(name, exc):
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    secs = 65 if status == 429 else 20 if status in (500, 502, 503, 504) or isinstance(exc, httpx.TimeoutException) \
+        else 300 if status in (401, 402, 403, 404, 410) else 0
+    if secs:
+        COOL[name] = time.monotonic() + secs
+
+
+_rr = 0  # round-robin inside a tier so free-tier quotas are spread over keys
+
+
+def _call_order():
+    global _rr
+    _rr += 1
+    now = time.monotonic()
+    order, cooled = [], []
+    for tier in _providers():
+        rot = tier[_rr % len(tier):] + tier[:_rr % len(tier)]
+        for name, fn in rot:
+            (cooled if COOL.get(name, 0) > now else order).append((name, fn))
+    return order + cooled  # cooled ones only as a last resort
 
 
 async def _compile_forever(text):
-    """Try providers (hedged: a new one joins every HEDGE seconds) until one gives a valid rule; retry with backoff."""
-    global _rr
+    """Hedged race: start the best provider, add the next one every HEDGE_S seconds or as soon as one fails;
+    first valid rule wins. Retries with backoff a few times."""
     hedge = float(os.environ.get("HEDGE_S", "3.5"))
-    attempt = 0
-    while True:
-        ps = _providers()
-        if not ps:
+    for attempt in range(5):
+        derived = derive_from_template(text)
+        if derived:
+            log.info("template reuse: %s", text[:80])
+            return derived
+        order = _call_order()
+        if not order:
             log.error("no LLM providers configured")
             return None
-        _rr += 1
-        order = ps[_rr % len(ps):] + ps[:_rr % len(ps)]
         pending, i = set(), 0
         while i < len(order) or pending:
-            if i < len(order):
+            if i < len(order) and (not pending or len(pending) < 4):
                 name, fn = order[i]
                 t = asyncio.ensure_future(fn(text))
                 t.set_name(name)
@@ -273,18 +316,81 @@ async def _compile_forever(text):
                 try:
                     rule = finalize(d.result(), text)
                 except Exception as e:  # provider error / bad json
-                    log.warning("provider %s failed: %s", d.get_name(), str(e)[:200])
+                    _cool(d.get_name(), e)
+                    log.warning("provider %s failed: %s %s", d.get_name(), type(e).__name__, str(e)[:160])
                     continue
                 if rule:
                     for p in pending:
                         p.cancel()
                     log.info("compiled by %s: %s -> %s", d.get_name(), text[:80], json.dumps(rule)[:300])
+                    remember_template(text, rule)
                     return rule
                 log.warning("provider %s gave invalid rule", d.get_name())
-        attempt += 1
-        if attempt >= 5:  # give up for now; the next night that uses this text starts over
-            return None
         await asyncio.sleep(2 ** attempt)
+    return None
+
+
+# ---------------------------------------------------------------- template reuse
+# Rules that differ only in thresholds / quoted values reuse a compiled sibling: no LLM call, no latency.
+TOKEN_RE = re.compile(r'"[^"]*"|“[^”]*”|-?\d+')
+TEMPLATES: dict[str, tuple[list, dict]] = {}
+
+
+def _template(text):
+    toks = TOKEN_RE.findall(text)
+    return TOKEN_RE.sub(lambda m: "<Q>" if m.group(0)[0] in '"“' else "<N>", text), toks
+
+
+def remember_template(text, rule):
+    key, toks = _template(text)
+    TEMPLATES.setdefault(key, (toks, rule))
+
+
+def _tok_val(t):
+    return ("q", t[1:-1]) if t[0] in '"“' else ("n", int(t))
+
+
+def derive_from_template(text):
+    key, new = _template(text)
+    if key not in TEMPLATES:
+        return None
+    old, rule = TEMPLATES[key]
+    if len(old) != len(new):
+        return None
+    mapping, same = {}, set()
+    for o, n in zip(old, new):
+        ov, nv = _tok_val(o), _tok_val(n)
+        if ov == nv:
+            same.add(ov)
+        elif mapping.setdefault(ov, nv) != nv:
+            return None  # one old value maps to two new values: ambiguous
+    if not mapping:
+        return json.loads(json.dumps(rule))
+    if same & set(mapping):
+        return None  # a changed value also appears unchanged elsewhere: ambiguous
+    used = set()
+
+    def sub(v):
+        if isinstance(v, list):
+            return [sub(x) for x in v]
+        k = ("q", v) if isinstance(v, str) else ("n", v) if isinstance(v, int) and not isinstance(v, bool) else None
+        if k in mapping:
+            used.add(k)
+            return mapping[k][1]
+        return v
+
+    def walk(c):
+        if "all" in c or "any" in c:
+            k = "all" if "all" in c else "any"
+            return {k: [walk(x) for x in c[k]]}
+        if "not" in c:
+            return {"not": walk(c["not"])}
+        return {**c, "value": sub(c.get("value"))}
+
+    when = walk(rule["when"])
+    if used != set(mapping):
+        return None  # a changed number lives in a keyword (window) or wording: needs the LLM
+    return {**json.loads(json.dumps(rule)), "when": when}
 
 
 def _done(text, task):
