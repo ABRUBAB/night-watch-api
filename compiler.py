@@ -282,9 +282,18 @@ async def _openai(url, key, model, texts):
 
 
 def _cool(name, exc):
-    status = getattr(getattr(exc, "response", None), "status_code", None)
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
     secs = 65 if status == 429 else 20 if status in (500, 502, 503, 504) or isinstance(exc, httpx.TimeoutException) \
         else 300 if status in (401, 402, 403, 404, 410) else 0
+    if status == 429:
+        try:
+            body = resp.text
+        except Exception:
+            body = ""
+        if "PerDay" in body:  # free-tier daily cap: skip this key/model until Google's stated reset (max 6 h)
+            m = re.search(r'"retryDelay":\s*"(\d+)s"', body)
+            secs = min(int(m.group(1)) if m else 3600, 6 * 3600)
     if secs:
         COOL[name] = time.monotonic() + secs
 
