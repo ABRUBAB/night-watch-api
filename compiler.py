@@ -448,17 +448,24 @@ def derive_from_template(text):
     return {**json.loads(json.dumps(rule)), "when": when}
 
 
+_FAILED: dict[str, float] = {}  # text -> when its last compile gave up (cooldown before retrying)
+
+
 def _done(texts, task):
     res = {} if task.cancelled() or task.exception() else task.result()
     COMPILED.update(res)
     for t in texts:
         _INFLIGHT.pop(t, None)
+        if t not in COMPILED:
+            _FAILED[t] = time.monotonic()
 
 
 def ensure_compiling(texts):
     if isinstance(texts, str):
         texts = [texts]
-    new = list(dict.fromkeys(t for t in texts if t not in COMPILED and t not in _INFLIGHT))
+    now = time.monotonic()
+    new = list(dict.fromkeys(t for t in texts if t not in COMPILED and t not in _INFLIGHT
+                             and now - _FAILED.get(t, -1e9) > float(os.environ.get("RETRY_COOLDOWN_S", "30"))))
     if not new:
         return
     task = asyncio.ensure_future(_compile_batch(new))

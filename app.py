@@ -54,7 +54,10 @@ class Session:
             if self.timer:
                 self.timer.cancel()
             self.timer_seq = self.next_seq
-            self.timer = asyncio.get_running_loop().call_later(self.gap_s, self.give_up, self.next_seq)
+            # time every gap from the oldest buffered arrival, so chained gaps don't stack timers
+            oldest = min(self.waiting[q][2] for q in self.queue)
+            delay = max(0.0, oldest + self.gap_s - time.monotonic())
+            self.timer = asyncio.get_running_loop().call_later(delay, self.give_up, self.next_seq)
         elif not gap and self.timer:
             self.timer.cancel()
             self.timer, self.timer_seq = None, None
@@ -95,7 +98,7 @@ class Session:
     def compile_budget(self):
         """Seconds we may wait on the LLM while every waiting request still answers in time."""
         oldest = min((a for _, _, a in self.waiting.values()), default=time.monotonic())
-        return max(0.3, oldest + REQUEST_BUDGET_S - 0.4 - time.monotonic())
+        return max(0.0, oldest + REQUEST_BUDGET_S - 0.4 - time.monotonic())
 
     # ------------------------------------------------------------ rules
     async def load_rules(self, rs):

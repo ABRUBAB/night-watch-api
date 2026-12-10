@@ -98,6 +98,17 @@ async def main():
         r = await post(tr(s, 4, 3, 100));                  check("late lost event stale", r.status_code == 409 and r.json()["error"] == "STALE_SEQ", r.text)
         r = await post(tr(s, 5, 4, 100));                  check("dup after gap", r.status_code == 200)
 
+        # ---------------- chained gaps: 10, 12, 14 arrive together while 9, 11, 13 are lost
+        s2 = "S-G"
+        await post(start(s2, rules=()))
+        for q in range(2, 9):
+            await post(tr(s2, q, q, 10))
+        t0 = time.monotonic()
+        res = await asyncio.gather(*(post(tr(s2, q, q, 10)) for q in (10, 12, 14)))
+        took = time.monotonic() - t0
+        check("chained gaps answered together", all(r.status_code == 200 for r in res) and took < 3.5, f"{took:.2f}s")
+        r = await post(tr(s2, 13, 13, 10));               check("late copy after chained gap is stale", r.status_code == 409 and r.json()["error"] == "STALE_SEQ", r.text)
+
         # ---------------- ooo wave: 7 arrives before 6
         a = asyncio.ensure_future(post(tr(s, 7, 6, 200)))
         await asyncio.sleep(0.05)
