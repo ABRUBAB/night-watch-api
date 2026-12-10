@@ -119,7 +119,7 @@ async def main():
         r = await post(tr(s, 9, 70, 3000, cp="A-2", rail="INTERNAL")); check("internal approve credits", r.json()["balance_after"] == 56900, r.text)
         r = await post(tr(s, 10, 71, 8000, acct="A-2", cust=C2, cp="X-1")); check("receiver got credit", r.json()["decision"] == "APPROVE" and r.json()["balance_after"] == 0, r.text)
         r = await post(tr(s, 11, 72, 1, acct="A-2", cust=C2, cp="X-1"));    check("insufficient funds", r.json()["reason_codes"] == ["INSUFFICIENT_FUNDS"] and r.json()["matched_rules"] == [] and "facts" not in r.json(), r.text)
-        r = await post(tr(s, 12, 73, 50000));              check("decline+freeze", r.json()["decision"] == "DECLINE" and r.json()["actions"] == [{"type": "FREEZE", "account_id": "A-1"}] and r.json()["matched_rules"] == ["R0", "R1"] and r.json()["reason_codes"] == ["ACCOUNT_TAKEOVER", "MULE_ACTIVITY"], r.text)
+        r = await post(tr(s, 12, 73, 50000));              check("decline+freeze", r.json()["decision"] == "DECLINE" and r.json()["actions"] == [{"type": "FREEZE", "account_id": "A-1"}] and r.json()["matched_rules"] == ["R0", "R1"] and r.json()["reason_codes"] == ["MULE_ACTIVITY"], r.text)  # winning-decision reasons only
         r = await post(tr(s, 13, 74, 10));                 check("frozen declines", r.json()["reason_codes"] == ["ACCOUNT_FROZEN"], r.text)
         r = await post(ev(s, 14, 75, "SALARY_CREDIT", customer=C, account_id="A-1", amount=500, source="ACME")); check("credit into frozen", r.json()["decision"] == "APPROVE" and r.json()["balance_after"] == 57400, r.text)
         r = await post(ev(s, 15, 76, "ANALYST_VERDICT", ref_seq=99, verdict="FRAUD")); check("future verdict ack", r.json() == appmod.ACK)

@@ -421,9 +421,9 @@ def run_rules(ruleset, ev, ts, ctx):
         return d["decision"], [d["reason"]], [], False, facts
     decision = max((r["then"]["decision"] for r in matched), key=SEVERITY.get)
     reasons = []
-    for r in matched:
+    for r in matched:  # organizers' clarification: only rules whose decision is the winning decision
         rc = r["then"]["reason"]
-        if rc != "NONE" and rc not in reasons:
+        if r["then"]["decision"] == decision and rc != "NONE" and rc not in reasons:
             reasons.append(rc)
     freeze = decision == "DECLINE" and any(r["then"]["decision"] == "DECLINE" and r["then"].get("freeze")
                                            for r in matched)
