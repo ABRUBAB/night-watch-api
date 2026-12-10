@@ -1,5 +1,7 @@
 # Night Watch API (Byte City AI Hackathon, Mission 01)
 
+**Live base URL:** https://night-watch-api-production.up.railway.app (`GET /health`, `POST /decide`)
+
 Real-time fraud rule engine for Byte City Bank. The service applies the bank's live rules, written in English, to every event of a night. It keeps the ledger exact and handles messy delivery: events that arrive out of order, twice, late, or never.
 
 ## Endpoints
@@ -16,6 +18,13 @@ Real-time fraud rule engine for Byte City Bank. The service applies the bank's l
 | Rule engine | `engine.py` | `all`/`any`/`not` trees with strict JSON typing. Missing facts make a leaf false. Priority order, ties broken by id. `stop` is honoured. The most severe matched decision wins |
 | Rule compiler | `compiler.py` | An LLM translates each English rule into the exact condition tree. It is driven by a system prompt that holds the full keyword table and the desk's speaking conventions. The outcome words (decision, reason, freeze, stop) are parsed deterministically. Results are cached by text. Providers are hedged. Compiling continues in the background if a request's time budget runs out, so later events still use the real rule |
 
+## Reliability design
+- **Rules are only ever translated, never invented.** The outcome words (decision, reason, freeze, stop) are parsed deterministically. LLM output is rejected and the next provider tried if it uses an integer the text never says, drops a quoted value, or invents a keyword.
+- **LLM capacity:** one batched call per ruleset, plus an exact-text cache and template reuse. Providers race in tiers: Gemini 3 Flash, then Gemini 3.5 Flash, then NVIDIA NIM (Step-5, Nemotron-3-Ultra), then Gemini Flash-Lite, then OpenRouter free models. Rate-limited providers cool down. Compiling is never answered with 422.
+- **Never time out:** every waiting request keeps an 8 s budget. A money event waits for a pending compile only within that budget, and compiling continues in the background for the rest of the night.
+- **Ordering:** waits `gap_timeout_ms` plus 1 s of slack for network jitter. This is safe because a lost event's late copy arrives at least 4 s after give-up.
+- **Benchmarks:** `tests/bench_compile.py` with 33 desk-style corner cases (Gemini 3 Flash: 32/33 exact, and the miss is logically equivalent). `tests/test_edge.py` holds about 40 ledger, ordering and validation checks. `tests/load.py` runs concurrent nights with rushes.
+
 ## Run locally
 ```bash
 pip install -r requirements.txt
@@ -29,10 +38,10 @@ python replay.py http://localhost:8000 Night_Watch_Night_0.json
 `GEMINI_KEYS`, `GEMINI_MODEL` (default `gemini-3.5-flash`), `OPENROUTER_KEY`, `OPENROUTER_MODELS`, `NIM_KEY`, `NIM_MODEL`, `HEDGE_S`, `KEEPALIVE_URL`. Keys are never committed.
 
 ## Tech stack
-Python 3, FastAPI, Uvicorn, httpx. Runs as one process with in-memory state per session, hosted on Render.
+Python 3.12, FastAPI, Uvicorn and httpx. Runs as one process (a single worker, so ordering and the ledger stay in one place) with in-memory state per session. Hosted on Railway (Southeast Asia) with app sleeping off and a self-ping keepalive.
 
 ## AI tools used
-- Runtime: Google Gemini 3.5 Flash (rule compilation), with NVIDIA Nemotron through OpenRouter as a fallback.
+- Runtime (rule translation only): Google Gemini 3 Flash / 3.5 Flash / Flash-Lite, NVIDIA NIM (StepFun Step-5, Nemotron-3-Ultra), and OpenRouter free models.
 - Development: Claude Code (Anthropic) as an AI coding assistant.
 
 ## Credits

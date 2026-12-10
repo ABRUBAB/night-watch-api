@@ -48,12 +48,17 @@ async def batch(names):
     """All cases in ONE call per provider (how the service compiles a ruleset)."""
     cases = json.load(open(os.path.join(os.path.dirname(__file__), "compile_cases.json"), encoding="utf-8"))
     provs = dict(p for tier in compiler._providers() for p in tier)
-    for n in names:
+    async def run1(n):
         t = time.time()
         try:
-            raws = await asyncio.wait_for(provs[n]([c["text"] for c in cases]), 60)
+            chunks = [cases[i:i + 6] for i in range(0, len(cases), 6)]
+            parts = await asyncio.gather(*(asyncio.wait_for(provs[n]([c["text"] for c in ch]), 150) for ch in chunks))
+            return n, t, [r for p in parts for r in (p if len(p) == 6 or p is parts[-1] else p + [None] * (6 - len(p)))]
         except Exception as e:
-            print(f"== {n} batch: ERR {str(e)[:150]}"); continue
+            return n, t, e
+    for n, t, raws in await asyncio.gather(*(run1(n) for n in names)):
+        if isinstance(raws, Exception):
+            print(f"== {n} batch: ERR {type(raws).__name__} {str(raws)[:150]} after {time.time() - t:.0f}s"); continue
         good = 0
         for i, (c, raw) in enumerate(zip(cases, raws)):
             rule = compiler.finalize(raw, c["text"])

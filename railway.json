@@ -5,7 +5,6 @@
     "healthcheckPath": "/health",
     "healthcheckTimeout": 120,
     "restartPolicyType": "ALWAYS",
-    "sleepApplication": false,
-    "multiRegionConfig": {"asia-southeast1-eqsg3a": {"numReplicas": 1}}
+    "sleepApplication": false
   }
 }

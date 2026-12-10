@@ -233,7 +233,7 @@ _client: httpx.AsyncClient | None = None
 def client():
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0),
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(float(os.environ.get("LLM_TIMEOUT_S", "25")), connect=5.0),
                                     limits=httpx.Limits(max_connections=100, max_keepalive_connections=20))
     return _client
 
@@ -306,7 +306,7 @@ async def _compile_batch(texts):
     """Compile several rule texts with one LLM call per provider. Hedged race: start the best provider, add the
     next one every HEDGE_S seconds or as soon as one fails; each text takes the first valid translation.
     Returns {text: rule} for what succeeded (retries with backoff a few times)."""
-    hedge = float(os.environ.get("HEDGE_S", "3.5"))
+    hedge = float(os.environ.get("HEDGE_S", "4.0"))
     out, lenient = {}, {}
     for attempt in range(5):
         for t in texts:
