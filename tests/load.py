@@ -29,7 +29,7 @@ async def night(c, n, lat):
     async def send(e):
         t = time.monotonic()
         r = await c.post("/decide", content=json.dumps(e))
-        lat.append((time.monotonic() - t, r.status_code, e["type"], e["seq"]))
+        lat.append((time.monotonic() - t, r.status_code, e["type"], e["seq"], r.text[:60] if r.status_code != 200 else ""))
         return r
     await send(start)
     seq = 2
@@ -62,7 +62,7 @@ async def main(base, nights):
         print("non-200 sample:", bad[:5])
     slow = sorted(lat, reverse=True)[:5]
     print(f"{len(lat)} requests, {nights} nights in {time.monotonic() - t:.1f}s; non-200: {len(bad)}; slowest: "
-          + ", ".join(f"{d:.2f}s {ty}#{s}" for d, _, ty, s in slow))
+          + ", ".join(f"{d:.2f}s {ty}#{s}" for d, _, ty, s, _ in slow))
     print("OVER 8s:", [x for x in lat if x[0] > 8])
 
 asyncio.run(main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 6))

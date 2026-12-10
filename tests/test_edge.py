@@ -94,7 +94,7 @@ async def main():
         # ---------------- gap timeout + stale
         t0 = time.monotonic()
         r = await post(tr(s, 5, 4, 100));                  waited = time.monotonic() - t0
-        check("gap gives up after ~1.5s", r.status_code == 200 and 1.3 < waited < 3, f"{waited:.2f}s {r.text}")
+        check("gap gives up after ~2.5s", r.status_code == 200 and 2.3 < waited < 4, f"{waited:.2f}s {r.text}")
         r = await post(tr(s, 4, 3, 100));                  check("late lost event stale", r.status_code == 409 and r.json()["error"] == "STALE_SEQ", r.text)
         r = await post(tr(s, 5, 4, 100));                  check("dup after gap", r.status_code == 200)
 

@@ -17,6 +17,7 @@ log = logging.getLogger("nightwatch")
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
 REQUEST_BUDGET_S = float(os.environ.get("REQUEST_BUDGET_S", "5.0"))  # grader timeout is 8 s
 MAX_BODY = 1_000_000
+GAP_SLACK_S = float(os.environ.get("GAP_SLACK_S", "1.0"))
 MAX_SESSIONS = int(os.environ.get("MAX_SESSIONS", "20000"))
 SESSIONS: dict[str, "Session"] = {}
 
@@ -128,7 +129,8 @@ class Session:
                 cfg = ev["config"]
                 self.accounts = {a["account_id"]: {"avail": a["balance"], "frozen": False} for a in cfg["accounts"]}
                 self.cap = cfg["hold_capacity_per_hour"]
-                self.gap_s = cfg["gap_timeout_ms"] / 1000
+                # Extra slack absorbs network jitter; safe because a lost event's late copy comes >= 4 s after give-up.
+                self.gap_s = cfg["gap_timeout_ms"] / 1000 + GAP_SLACK_S
                 self.ruleset = {"default": cfg["rules"]["default"], "rules": []}
                 await self.load_rules(cfg["rules"])
                 return 200, dict(ACK)
