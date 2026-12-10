@@ -164,10 +164,12 @@ def _leaves(c, out):
     return out
 
 
-def finalize(raw, text):
-    """LLM json -> compiled rule, or None if unusable. Outcome words are taken from the text when unambiguous."""
+def finalize(raw, text, lenient=False):
+    """LLM json -> compiled rule, or None if unusable. Outcome words are taken from the text when unambiguous.
+    lenient: an unknown keyword becomes "undefined" (reads as missing) instead of rejecting the translation."""
     if not isinstance(raw, dict) or not _valid_cond(raw.get("when")):
         return None
+    raw = json.loads(json.dumps(raw))
     nums = {int(x) for x in re.findall(r"-?\d+", _unquoted(text))}
     quoted = set(re.findall(r'"([^"]*)"|“([^”]*)”', text))
     quoted = {a or b for a, b in quoted}
@@ -177,8 +179,10 @@ def finalize(raw, text):
         if isinstance(v, float) and v.is_integer():
             leaf["value"] = v = int(v)
         if f not in KNOWN and f != "undefined":
-            log.warning("rejected: unknown keyword %s", f)
-            return None  # invented name: let another provider try (the prompt says to use "undefined")
+            if not lenient:
+                log.warning("rejected: unknown keyword %s", f)
+                return None  # invented name: let another provider try (the prompt says to use "undefined")
+            leaf["fact"] = "undefined"
         for x in (v if isinstance(v, list) else [v]):
             if isinstance(x, int) and not isinstance(x, bool) and x not in nums:
                 log.warning("rejected: number %s not in text", x)
@@ -303,7 +307,7 @@ async def _compile_batch(texts):
     next one every HEDGE_S seconds or as soon as one fails; each text takes the first valid translation.
     Returns {text: rule} for what succeeded (retries with backoff a few times)."""
     hedge = float(os.environ.get("HEDGE_S", "3.5"))
-    out = {}
+    out, lenient = {}, {}
     for attempt in range(5):
         for t in texts:
             if t not in out and (d := derive_from_template(t)):
@@ -343,8 +347,14 @@ async def _compile_batch(texts):
                         log.info("compiled by %s: %s -> %s", d.get_name(), t[:70], json.dumps(rule)[:300])
                     else:
                         log.warning("provider %s gave invalid rule for: %s", d.get_name(), t[:70])
+                        if (lr := finalize(raw, t, lenient=True)):
+                            lenient.setdefault(t, lr)
         for p in pending:
             p.cancel()
+        for t in todo:  # every provider invented a keyword: the text likely names something undefined
+            if t not in out and t in lenient:
+                out[t] = COMPILED[t] = lenient[t]
+                log.info("accepted lenient translation: %s", t[:70])
         if all(t in out for t in todo):
             return out
         await asyncio.sleep(2 ** attempt)
@@ -408,6 +418,9 @@ def derive_from_template(text):
             return {"not": walk(c["not"])}
         return {**c, "value": sub(c.get("value"))}
 
+    facts = " ".join(l["fact"] for l in _leaves(rule["when"], []))
+    if any(k[0] == "n" and re.search(rf"(?<!\d){abs(k[1])}(?!\d)", facts) for k in mapping):
+        return None  # a changed number is a window inside a keyword name: needs the LLM
     when = walk(rule["when"])
     if used != set(mapping):
         return None  # a changed number lives in a keyword (window) or wording: needs the LLM

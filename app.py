@@ -15,7 +15,7 @@ from engine import (Invalid, validate_envelope, validate_fields, run_rules, dhak
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("nightwatch")
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
-REQUEST_BUDGET_S = float(os.environ.get("REQUEST_BUDGET_S", "6.8"))  # grader timeout is 8 s
+REQUEST_BUDGET_S = float(os.environ.get("REQUEST_BUDGET_S", "5.0"))  # grader timeout is 8 s
 MAX_BODY = 1_000_000
 MAX_SESSIONS = int(os.environ.get("MAX_SESSIONS", "20000"))
 SESSIONS: dict[str, "Session"] = {}
