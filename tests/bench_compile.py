@@ -19,7 +19,7 @@ def canon(c):
 async def one(name, fn, case):
     t = time.time()
     try:
-        rule = compiler.finalize(await asyncio.wait_for(fn(case["text"]), 40), case["text"])
+        rule = compiler.finalize((await asyncio.wait_for(fn([case["text"]]), 40))[0], case["text"])
     except Exception as e:
         return time.time() - t, False, f"ERR {str(e)[:120]}"
     ok = rule is not None and canon(rule["when"]) == canon(case["want"]["when"]) and rule["then"] == case["want"]["then"] \
@@ -44,4 +44,26 @@ async def main(names):
             if not ok:
                 print(f"  case {i} ({d:.1f}s): {s}")
 
-asyncio.run(main(sys.argv[1].split(",")))
+async def batch(names):
+    """All cases in ONE call per provider (how the service compiles a ruleset)."""
+    cases = json.load(open(os.path.join(os.path.dirname(__file__), "compile_cases.json"), encoding="utf-8"))
+    provs = dict(p for tier in compiler._providers() for p in tier)
+    for n in names:
+        t = time.time()
+        try:
+            raws = await asyncio.wait_for(provs[n]([c["text"] for c in cases]), 60)
+        except Exception as e:
+            print(f"== {n} batch: ERR {str(e)[:150]}"); continue
+        good = 0
+        for i, (c, raw) in enumerate(zip(cases, raws)):
+            rule = compiler.finalize(raw, c["text"])
+            ok = rule is not None and canon(rule["when"]) == canon(c["want"]["when"]) and rule["then"] == c["want"]["then"] and rule["stop"] == c["want"]["stop"]
+            good += ok
+            if not ok:
+                print(f"  case {i}: {json.dumps(rule, ensure_ascii=False)[:300]}")
+        print(f"== {n} batch: {good}/{len(cases)} exact ({len(raws)} returned) in {time.time() - t:.1f}s")
+
+if os.environ.get("BATCH"):
+    asyncio.run(batch(sys.argv[1].split(",")))
+else:
+    asyncio.run(main(sys.argv[1].split(",")))
