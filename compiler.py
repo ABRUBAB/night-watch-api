@@ -211,19 +211,21 @@ def _providers():
     tiers = []
     gkeys = [k.strip() for k in os.environ.get("GEMINI_KEYS", "").split(",") if k.strip()]
     gmodels = [m.strip() for m in os.environ.get(
-        "GEMINI_MODELS", "gemini-3.5-flash,gemini-3-flash-preview").split(",") if m.strip()]
+        "GEMINI_MODELS", "gemini-3-flash-preview,gemini-3.5-flash").split(",") if m.strip()]
     for m in gmodels:
         tiers.append([(f"g:{m}:{i}", lambda texts, key=key, m=m: _gemini(key, m, texts)) for i, key in enumerate(gkeys)])
-    if os.environ.get("NIM_KEY"):
-        tiers.append([(f"nim:{m.strip()}", lambda texts, m=m.strip(): _openai(
-            "https://integrate.api.nvidia.com/v1/chat/completions", os.environ["NIM_KEY"], m, texts))
-            for m in os.environ.get("NIM_MODELS", "nvidia/nemotron-3-ultra-550b-a55b").split(",") if m.strip()])
-    for m in [m.strip() for m in os.environ.get("GEMINI_MODELS_LAST", "gemini-3.5-flash-lite").split(",") if m.strip()]:
+    nkeys = [k.strip() for k in (os.environ.get("NIM_KEYS") or os.environ.get("NIM_KEY", "")).split(",") if k.strip()]
+    for m in [m.strip() for m in os.environ.get("NIM_MODELS", "nvidia/nemotron-3-ultra-550b-a55b,stepfun-ai/step-5-preview").split(",") if m.strip()]:
+        tiers.append([(f"nim:{m}:{i}", lambda texts, key=key, m=m: _openai(
+            "https://integrate.api.nvidia.com/v1/chat/completions", key, m, texts)) for i, key in enumerate(nkeys)])
+    # optional last-resort Gemini models (off by default: flash-lite produced valid-looking but wrong rules)
+    for m in [m.strip() for m in os.environ.get("GEMINI_MODELS_LAST", "").split(",") if m.strip() and m.strip() != "none"]:
         tiers.append([(f"g:{m}:{i}", lambda texts, key=key, m=m: _gemini(key, m, texts)) for i, key in enumerate(gkeys)])
     if os.environ.get("OPENROUTER_KEY"):
         tiers.append([(f"or:{m.strip()}", lambda texts, m=m.strip(): _openai(
             "https://openrouter.ai/api/v1/chat/completions", os.environ["OPENROUTER_KEY"], m, texts))
-            for m in os.environ.get("OPENROUTER_MODELS", "nvidia/nemotron-3-ultra-550b-a55b:free").split(",") if m.strip()])
+            for m in os.environ.get("OPENROUTER_MODELS", "nvidia/nemotron-3-ultra-550b-a55b:free").split(",")
+            if m.strip() and m.strip() != "none"])
     return [t for t in tiers if t]
 
 
@@ -233,7 +235,7 @@ _client: httpx.AsyncClient | None = None
 def client():
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(timeout=httpx.Timeout(float(os.environ.get("LLM_TIMEOUT_S", "25")), connect=5.0),
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(float(os.environ.get("LLM_TIMEOUT_S", "60")), connect=5.0),
                                     limits=httpx.Limits(max_connections=100, max_keepalive_connections=20))
     return _client
 

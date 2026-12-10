@@ -20,7 +20,7 @@ Real-time fraud rule engine for Byte City Bank. The service applies the bank's l
 
 ## Reliability design
 - **Rules are only ever translated, never invented.** The outcome words (decision, reason, freeze, stop) are parsed deterministically. LLM output is rejected and the next provider tried if it uses an integer the text never says, drops a quoted value, or invents a keyword.
-- **LLM capacity:** one batched call per ruleset, plus an exact-text cache and template reuse. Providers race in tiers: Gemini 3 Flash, then Gemini 3.5 Flash, then NVIDIA NIM (Step-5, Nemotron-3-Ultra), then Gemini Flash-Lite, then OpenRouter free models. Rate-limited providers cool down. Compiling is never answered with 422.
+- **LLM capacity:** one batched call per ruleset, plus an exact-text cache and template reuse. Providers race in tiers: Gemini 3 Flash, then Gemini 3.5 Flash (3 keys each), then NVIDIA NIM Nemotron-3-Ultra and Step-5 (2 keys each), then Nemotron-3-Ultra on OpenRouter. Flash-Lite is off by default because it produced valid-looking but wrong rules. Rate-limited providers cool down. Compiling is never answered with 422.
 - **Never time out:** every waiting request keeps an 8 s budget. A money event waits for a pending compile only within that budget, and compiling continues in the background for the rest of the night.
 - **Ordering:** waits `gap_timeout_ms` plus 1 s of slack for network jitter. This is safe because a lost event's late copy arrives at least 4 s after give-up.
 - **Benchmarks:** `tests/bench_compile.py` with 33 desk-style corner cases (Gemini 3 Flash: 32/33 exact, and the miss is logically equivalent). `tests/test_edge.py` holds about 40 ledger, ordering and validation checks. `tests/load.py` runs concurrent nights with rushes.
@@ -35,13 +35,13 @@ python replay.py http://localhost:8000 Night_Watch_Night_0.json
 ```
 
 ## Configuration (environment variables)
-`GEMINI_KEYS`, `GEMINI_MODEL` (default `gemini-3.5-flash`), `OPENROUTER_KEY`, `OPENROUTER_MODELS`, `NIM_KEY`, `NIM_MODEL`, `HEDGE_S`, `KEEPALIVE_URL`. Keys are never committed.
+`GEMINI_KEYS`, `GEMINI_MODELS`, `GEMINI_MODELS_LAST`, `NIM_KEYS`, `NIM_MODELS`, `OPENROUTER_KEY`, `OPENROUTER_MODELS`, `HEDGE_S`, `LLM_TIMEOUT_S`, `REQUEST_BUDGET_S`, `GAP_SLACK_S`, `KEEPALIVE_URL`. Keys are never committed.
 
 ## Tech stack
 Python 3.12, FastAPI, Uvicorn and httpx. Runs as one process (a single worker, so ordering and the ledger stay in one place) with in-memory state per session. Hosted on Railway (Southeast Asia) with app sleeping off and a self-ping keepalive.
 
 ## AI tools used
-- Runtime (rule translation only): Google Gemini 3 Flash / 3.5 Flash / Flash-Lite, NVIDIA NIM (StepFun Step-5, Nemotron-3-Ultra), and OpenRouter free models.
+- Runtime (rule translation only): Google Gemini 3 Flash / 3.5 Flash, NVIDIA NIM (Nemotron-3-Ultra, StepFun Step-5), and Nemotron-3-Ultra via OpenRouter.
 - Development: Claude Code (Anthropic) as an AI coding assistant.
 
 ## Credits
